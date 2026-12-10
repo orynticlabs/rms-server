@@ -1,0 +1,251 @@
+generator client {
+  provider      = "prisma-client-js"
+  output        = "../../generated/prisma-auth"
+  binaryTargets = ["native", "windows"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("AUTH_DATABASE_URL")
+}
+
+enum UserStatus {
+  active
+  invited
+  suspended
+}
+
+enum DeviceKind {
+  desktop_pos
+  web
+  mobile
+}
+
+enum SubscriptionStatus {
+  trialing
+  active
+  past_due
+  canceled
+}
+
+model Tenant {
+  id       String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessName String        @map("business_name")
+  slug         String        @unique
+  /// Which physical Postgres database (on the local business-DB cluster) holds this tenant's
+  /// business data (Catalog/Orders/Billing/KDS/Floor-plan) — database-per-tenant isolation, see
+  /// PrismaService in the business side. Null until provisioning completes.
+  businessDatabaseName String? @map("business_database_name")
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime      @default(now()) @map("updated_at") @db.Timestamptz(6)
+  outlets      Outlet[]
+  users        User[]
+  roles        Role[]
+  subscription Subscription?
+  apiCredentials ApiCredential[]
+
+  @@map("tenants")
+}
+
+/// Outlets (multi-location) structure — see the plan. Per-location identity/compliance fields
+/// (phone, timezone, currency, GSTIN, hours) that every surveyed POS (Toast/Square/Petpooja/
+/// Lightspeed) models per-location, not tenant-wide. `address` already existed from Phase 1;
+/// the rest are additive. `isActive` is soft-deactivation, never a hard delete, so historical
+/// orders/bills tied to a closed location are never orphaned.
+model Outlet {
+  id            String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String           @map("tenant_id") @db.Uuid
+  name          String
+  address       String           @default("")
+  phone         String?
+  timezone      String           @default("Asia/Kolkata")
+  currency      String           @default("INR")
+  gstin         String?
+  /// FSSAI food business license number (India) — like GSTIN, a real food-safety license is
+  /// issued per physical premises, not once per business, so this belongs on the outlet too.
+  fssaiNumber   String?          @map("fssai_number")
+  businessHours String?          @map("business_hours")
+  isDefault     Boolean          @default(false) @map("is_default")
+  isActive      Boolean          @default(true) @map("is_active")
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime         @default(now()) @map("updated_at") @db.Timestamptz(6)
+  tenant        Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userRoles     UserOutletRole[]
+
+  @@index([tenantId])
+  @@map("outlets")
+}
+
+model User {
+  id            String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String         @map("tenant_id") @db.Uuid
+  name          String
+  email         String         @unique
+  passwordHash  String         @map("password_hash")
+  status        UserStatus     @default(active)
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime       @default(now()) @map("updated_at") @db.Timestamptz(6)
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  outletRoles   UserOutletRole[]
+  sessions      Session[]
+  refreshTokens RefreshToken[]
+  devices       Device[]
+
+  @@index([tenantId])
+  @@map("users")
+}
+
+model Role {
+  id              String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String?          @map("tenant_id") @db.Uuid
+  name            String
+  tenant          Tenant?          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  permissions     RolePermission[]
+  userOutletRoles UserOutletRole[]
+
+  @@unique([tenantId, name])
+  @@map("roles")
+}
+
+model Permission {
+  id    String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key   String           @unique
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String     @map("role_id") @db.Uuid
+  permissionId String     @map("permission_id") @db.Uuid
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+/// A user's role is scoped to one outlet. A tenant-wide Owner gets one UserOutletRole row per
+/// outlet (seeded automatically whenever a new Outlet is created for that tenant).
+model UserOutletRole {
+  userId   String @map("user_id") @db.Uuid
+  outletId String @map("outlet_id") @db.Uuid
+  roleId   String @map("role_id") @db.Uuid
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  outlet   Outlet @relation(fields: [outletId], references: [id], onDelete: Cascade)
+  role     Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, outletId, roleId])
+  @@map("user_outlet_roles")
+}
+
+/// Web admin auth — port of restaurant-cafe-frontend/orycms/lib/session.ts. Untouched contract:
+/// cookie name restro_session, sha256(token) stored here, 30-day expiry.
+model Session {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tokenHash  String    @unique @map("token_hash")
+  userId     String    @map("user_id") @db.Uuid
+  userAgent  String?   @map("user_agent")
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastSeenAt DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(6)
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(6)
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+/// JWT refresh tokens for the Electron app / future API clients — separate from Session above.
+/// Access tokens are short-lived JWTs and are never persisted.
+model RefreshToken {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  userId    String    @map("user_id") @db.Uuid
+  deviceId  String    @map("device_id") @db.Uuid
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device    Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+model Device {
+  id            String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String         @map("user_id") @db.Uuid
+  kind          DeviceKind
+  label         String         @default("")
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastSeenAt    DateTime?      @map("last_seen_at") @db.Timestamptz(6)
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
+
+  @@index([userId])
+  @@map("devices")
+}
+
+model Plan {
+  id           String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug         String               @unique
+  name         String
+  entitlements FeatureEntitlement[]
+  subscriptions Subscription[]
+
+  @@map("plans")
+}
+
+model FeatureEntitlement {
+  planId String @map("plan_id") @db.Uuid
+  key    String
+  value  String @default("true")
+  plan   Plan   @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@id([planId, key])
+  @@map("feature_entitlements")
+}
+
+/// No RLS — keyed by an arbitrary string (IP/email hash), not a tenant. Port of
+/// restaurant-cafe-frontend's rate_limits table (RateLimitService's Postgres fallback).
+model RateLimit {
+  key     String   @id
+  count   Int
+  resetAt DateTime @map("reset_at") @db.Timestamptz(6)
+
+  @@map("rate_limits")
+}
+
+model Subscription {
+  id        String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String             @unique @map("tenant_id") @db.Uuid
+  planId    String             @map("plan_id") @db.Uuid
+  status     SubscriptionStatus @default(trialing)
+  renewsAt  DateTime?          @map("renews_at") @db.Timestamptz(6)
+  tenant    Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  plan      Plan               @relation(fields: [planId], references: [id])
+
+  @@map("subscriptions")
+}
+
+/// Issued by Catalog Console for a tenant's custom Frontstore to call RMS's small, dedicated
+/// Frontstore API surface (see FrontstoreController) — never the staff-facing API. Console is
+/// the issuer (generates the raw token, shows it once, tracks it for its own UI); this table is
+/// RMS's own local copy, pushed by Console at issuance time, so validating an incoming request
+/// never needs a live round-trip back to Console. Deliberately NOT RLS-protected — looking a
+/// credential up by its token hash is the same "bootstrap before tenant is known" problem
+/// `User.email` lookup already solves (also unprotected), so this follows that same precedent.
+model ApiCredential {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String    @map("tenant_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash")
+  scopes     String[]
+  status     String    @default("active")
+  expiresAt  DateTime? @map("expires_at") @db.Timestamptz(6)
+  lastUsedAt DateTime? @map("last_used_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("api_credentials")
+}

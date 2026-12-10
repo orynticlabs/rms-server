@@ -1,0 +1,556 @@
+generator client {
+  provider      = "prisma-client-js"
+  output        = "../../generated/prisma-business"
+  binaryTargets = ["native", "windows"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("BUSINESS_DATABASE_URL")
+}
+
+enum TableShape {
+  square
+  rectangle
+  circle
+}
+
+enum TableOperationalStatus {
+  available
+  reserved
+  cleaning
+  out_of_service
+}
+
+enum TableSessionSource {
+  qr
+  staff
+  reservation
+}
+
+enum TableBillState {
+  none
+  bill_requested
+  payment_pending
+  settled
+}
+
+model Floor {
+  id        String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId  String      @map("outlet_id") @db.Uuid
+  name      String
+  sortOrder Int         @default(0) @map("sort_order")
+  isActive  Boolean     @default(true) @map("is_active")
+  createdAt DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  areas     DiningArea[]
+
+  @@unique([outletId, name])
+  @@index([outletId])
+  @@map("floors")
+}
+
+model DiningArea {
+  id        String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId  String        @map("outlet_id") @db.Uuid
+  floorId   String        @map("floor_id") @db.Uuid
+  name      String
+  sortOrder Int           @default(0) @map("sort_order")
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  floor     Floor         @relation(fields: [floorId], references: [id], onDelete: Cascade)
+  tables    DiningTable[]
+
+  @@unique([floorId, name])
+  @@index([outletId])
+  @@map("dining_areas")
+}
+
+model DiningTable {
+  id                String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId          String                  @map("outlet_id") @db.Uuid
+  areaId            String                  @map("area_id") @db.Uuid
+  label             String
+  name              String?
+  seats             Int                     @default(4)
+  minGuests         Int?                    @map("min_guests")
+  maxGuests         Int?                    @map("max_guests")
+  shape             TableShape              @default(rectangle)
+  positionX         Float                   @default(0) @map("position_x")
+  positionY         Float                   @default(0) @map("position_y")
+  width             Float                   @default(80)
+  height            Float                   @default(80)
+  rotation          Float                   @default(0)
+  operationalStatus TableOperationalStatus  @default(available) @map("operational_status")
+  isActive          Boolean                 @default(true) @map("is_active")
+  sortOrder         Int                     @default(0) @map("sort_order")
+  createdAt         DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime                @default(now()) @map("updated_at") @db.Timestamptz(6)
+  area              DiningArea              @relation(fields: [areaId], references: [id], onDelete: Cascade)
+  qrCodes           TableQrCode[]
+  sessionLinks      TableSessionTable[]
+  transfersFrom     TableTransfer[]         @relation("TransferFrom")
+  transfersTo       TableTransfer[]         @relation("TransferTo")
+
+  @@unique([outletId, label])
+  @@index([outletId])
+  @@map("dining_tables")
+}
+
+/// One dining visit. `primaryTableId` is the table it started at; merged tables show up as
+/// extra `TableSessionTable` rows under the same session. Partial unique index (migration SQL,
+/// not expressible in Prisma schema syntax) enforces one open session per *primary* table —
+/// mirrors the old frontend's proven `table_sessions_one_open` index exactly.
+model TableSession {
+  id             String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId       String              @map("outlet_id") @db.Uuid
+  primaryTableId String              @map("primary_table_id") @db.Uuid
+  guestCount     Int?                @map("guest_count")
+  waiterUserId   String?             @map("waiter_user_id") @db.Uuid
+  source         TableSessionSource  @default(staff)
+  billState      TableBillState      @default(none) @map("bill_state")
+  notes          String?
+  openedAt       DateTime            @default(now()) @map("opened_at") @db.Timestamptz(6)
+  closedAt       DateTime?           @map("closed_at") @db.Timestamptz(6)
+  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  tables         TableSessionTable[]
+  transfers      TableTransfer[]
+
+  @@index([outletId])
+  @@index([primaryTableId])
+  @@map("table_sessions")
+}
+
+/// Join table: which physical tables belong to one session. One row for a normal session; a
+/// merge adds more rows under the same sessionId.
+model TableSessionTable {
+  sessionId String       @map("session_id") @db.Uuid
+  tableId   String       @map("table_id") @db.Uuid
+  isPrimary Boolean      @default(true) @map("is_primary")
+  session   TableSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  table     DiningTable  @relation(fields: [tableId], references: [id], onDelete: Cascade)
+
+  @@id([sessionId, tableId])
+  @@map("table_session_tables")
+}
+
+model TableQrCode {
+  id             String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId       String       @map("outlet_id") @db.Uuid
+  tableId        String       @map("table_id") @db.Uuid
+  token          String       @unique
+  label          String       @default("")
+  isActive       Boolean      @default(true) @map("is_active")
+  scanCount      Int          @default(0) @map("scan_count")
+  lastScannedAt  DateTime?    @map("last_scanned_at") @db.Timestamptz(6)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  table          DiningTable  @relation(fields: [tableId], references: [id], onDelete: Cascade)
+
+  @@index([outletId, tableId])
+  @@map("table_qr_codes")
+}
+
+/// Pure audit log — the transfer mechanic itself is "update TableSessionTable"; this is the
+/// permanent record (never silently delete a historical table association).
+model TableTransfer {
+  id              String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId        String       @map("outlet_id") @db.Uuid
+  sessionId       String       @map("session_id") @db.Uuid
+  fromTableId     String       @map("from_table_id") @db.Uuid
+  toTableId       String       @map("to_table_id") @db.Uuid
+  performedByUserId String     @map("performed_by_user_id") @db.Uuid
+  reason          String?
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  session         TableSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  fromTable       DiningTable  @relation("TransferFrom", fields: [fromTableId], references: [id], onDelete: Cascade)
+  toTable         DiningTable  @relation("TransferTo", fields: [toTableId], references: [id], onDelete: Cascade)
+
+  @@index([outletId])
+  @@map("table_transfers")
+}
+
+model Category {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  sortOrder Int       @default(0) @map("sort_order")
+  isActive  Boolean   @default(true) @map("is_active")
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  products  Product[]
+
+  @@unique([name])
+  @@map("categories")
+}
+
+model Product {
+  id                  String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  categoryId          String?                 @map("category_id") @db.Uuid
+  name                String
+  description         String                  @default("")
+  images              String[]                @default([])
+  highlightIngredients String[]               @default([]) @map("highlight_ingredients")
+  tags                String[]                @default([])
+  isVeg               Boolean                 @default(true) @map("is_veg")
+  isAvailable         Boolean                 @default(true) @map("is_available")
+  basePrice           Decimal                 @default(0) @map("base_price") @db.Decimal
+  prepTimeMinutes     Int?                    @map("prep_time_minutes")
+  sortOrder           Int                     @default(0) @map("sort_order")
+  createdAt           DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime                @default(now()) @map("updated_at") @db.Timestamptz(6)
+  category            Category?               @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  variants            ProductVariant[]
+  modifierGroups      ProductModifierGroup[]
+  stationAssignments  ProductStation[]
+
+  @@index([categoryId])
+  @@map("products")
+}
+
+/// Zero rows = the product just uses `basePrice` (non-breaking default). A dish with rows shows
+/// each as its own priceable option (e.g. "Half" ₹120 / "Full" ₹220) — see the parked design.
+model ProductVariant {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  productId String   @map("product_id") @db.Uuid
+  label     String
+  price     Decimal  @db.Decimal
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@map("product_variants")
+}
+
+/// Reusable across products (e.g. one "Spice Level" group attached to many dishes) — never
+/// owned by a single product, per the market research. `isMultiSelect`: checkbox (many
+/// modifiers) vs. radio (exactly one) semantics; `minSelect`/`maxSelect` bound the choice count.
+model ModifierGroup {
+  id           String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name         String
+  isMultiSelect Boolean               @default(true) @map("is_multi_select")
+  minSelect    Int                    @default(0) @map("min_select")
+  maxSelect    Int?                   @map("max_select")
+  sortOrder    Int                    @default(0) @map("sort_order")
+  createdAt    DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  modifiers    Modifier[]
+  products     ProductModifierGroup[]
+
+  @@unique([name])
+  @@map("modifier_groups")
+}
+
+/// A flat add-on with its own delta price (e.g. "Extra Cheese" +₹30) — distinct from a
+/// ProductVariant, which changes which price applies rather than adding on top of it.
+model Modifier {
+  id         String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  groupId    String        @map("group_id") @db.Uuid
+  name       String
+  priceDelta Decimal       @default(0) @map("price_delta") @db.Decimal
+  sortOrder  Int           @default(0) @map("sort_order")
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  group      ModifierGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@index([groupId])
+  @@map("modifiers")
+}
+
+/// Join table attaching a reusable ModifierGroup to a Product.
+model ProductModifierGroup {
+  productId String        @map("product_id") @db.Uuid
+  groupId   String        @map("group_id") @db.Uuid
+  sortOrder Int           @default(0) @map("sort_order")
+  product   Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  group     ModifierGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@id([productId, groupId])
+  @@map("product_modifier_groups")
+}
+
+enum OrderType {
+  dine_in
+  takeaway
+  delivery
+}
+
+enum OrderStatus {
+  placed
+  preparing
+  ready
+  served
+  billed
+  cancelled
+}
+
+enum OrderItemStatus {
+  new
+  preparing
+  ready
+  served
+  voided
+}
+
+model Order {
+  id             String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId       String      @map("outlet_id") @db.Uuid
+  tableSessionId String?     @map("table_session_id") @db.Uuid
+  billId         String?     @map("bill_id") @db.Uuid
+  orderType      OrderType   @default(dine_in) @map("order_type")
+  status         OrderStatus @default(placed)
+  customerName   String?     @map("customer_name")
+  customerPhone  String?     @map("customer_phone")
+  notes          String?
+  placedByUserId String?     @map("placed_by_user_id") @db.Uuid
+  subtotal       Decimal     @default(0) @db.Decimal
+  cancelReason   String?     @map("cancel_reason")
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime    @default(now()) @map("updated_at") @db.Timestamptz(6)
+  bill           Bill?       @relation(fields: [billId], references: [id], onDelete: SetNull)
+  items          OrderItem[]
+  statusHistory  OrderStatusHistory[]
+  kitchenTickets KitchenTicket[]
+
+  @@index([outletId, status])
+  @@index([tableSessionId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id            String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId      String             @map("outlet_id") @db.Uuid
+  orderId       String             @map("order_id") @db.Uuid
+  productId     String?            @map("product_id") @db.Uuid
+  /// Snapshots — survive the source product/variant being renamed or deleted later.
+  productName   String             @map("product_name")
+  variantLabel  String?            @map("variant_label")
+  unitPrice     Decimal            @map("unit_price") @db.Decimal
+  quantity      Int                @default(1)
+  lineTotal     Decimal            @map("line_total") @db.Decimal
+  status        OrderItemStatus    @default(new)
+  notes         String?
+  voidReason    String?            @map("void_reason")
+  voidedByUserId String?           @map("voided_by_user_id") @db.Uuid
+  voidedAt      DateTime?          @map("voided_at") @db.Timestamptz(6)
+  createdAt     DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  order         Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  modifiers     OrderItemModifier[]
+  ticketLinks   KitchenTicketItem[]
+
+  @@index([outletId, orderId])
+  @@map("order_items")
+}
+
+model OrderItemModifier {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderItemId  String    @map("order_item_id") @db.Uuid
+  /// Snapshots — survive the source modifier being renamed or deleted later.
+  modifierName String    @map("modifier_name")
+  priceDelta   Decimal   @map("price_delta") @db.Decimal
+  orderItem    OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@map("order_item_modifiers")
+}
+
+/// Every status change logged — the old frontend's single mutable status column with no
+/// history was already flagged as a gap earlier in this file; this is the fix.
+model OrderStatusHistory {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId       String      @map("order_id") @db.Uuid
+  status        OrderStatus
+  changedByUserId String?   @map("changed_by_user_id") @db.Uuid
+  note          String?
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  order         Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@map("order_status_history")
+}
+
+enum KitchenTicketStatus {
+  new
+  preparing
+  ready
+}
+
+model KdsStation {
+  id        String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId  String             @map("outlet_id") @db.Uuid
+  name      String
+  sortOrder Int                @default(0) @map("sort_order")
+  isActive  Boolean            @default(true) @map("is_active")
+  createdAt DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  products  ProductStation[]
+  tickets   KitchenTicket[]
+
+  @@unique([outletId, name])
+  @@index([outletId])
+  @@map("kds_stations")
+}
+
+/// Which station handles a product, AT ONE OUTLET — see header comment for why this can't be a
+/// plain field on the tenant-wide Product.
+model ProductStation {
+  outletId  String     @map("outlet_id") @db.Uuid
+  productId String     @map("product_id") @db.Uuid
+  stationId String     @map("station_id") @db.Uuid
+  product   Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  station   KdsStation @relation(fields: [stationId], references: [id], onDelete: Cascade)
+
+  @@id([outletId, productId])
+  @@index([outletId])
+  @@map("product_stations")
+}
+
+/// One per order PER STATION — an order whose items span 3 stations gets 3 tickets, all
+/// created together when the order is placed.
+model KitchenTicket {
+  id        String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId  String              @map("outlet_id") @db.Uuid
+  orderId   String              @map("order_id") @db.Uuid
+  stationId String?             @map("station_id") @db.Uuid
+  status    KitchenTicketStatus @default(new)
+  createdAt DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  readyAt   DateTime?           @map("ready_at") @db.Timestamptz(6)
+  order     Order               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  station   KdsStation?         @relation(fields: [stationId], references: [id], onDelete: SetNull)
+  items     KitchenTicketItem[]
+
+  @@index([outletId, status])
+  @@index([orderId])
+  @@map("kitchen_tickets")
+}
+
+/// Join: which OrderItems landed on this ticket. An item's own void/status is tracked on
+/// OrderItem itself (Phase 2) — not duplicated here.
+model KitchenTicketItem {
+  ticketId    String        @map("ticket_id") @db.Uuid
+  orderItemId String        @map("order_item_id") @db.Uuid
+  ticket      KitchenTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  orderItem   OrderItem     @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@id([ticketId, orderItemId])
+  @@map("kitchen_ticket_items")
+}
+
+enum BillStatus {
+  open
+  paid
+  void
+}
+
+enum DiscountType {
+  flat
+  percent
+}
+
+model TaxRule {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name           String
+  cgstRatePercent Decimal @map("cgst_rate_percent") @db.Decimal
+  sgstRatePercent Decimal @map("sgst_rate_percent") @db.Decimal
+  isActive       Boolean  @default(true) @map("is_active")
+  isDefault      Boolean  @default(false) @map("is_default")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("tax_rules")
+}
+
+model ServiceChargeRule {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name        String
+  ratePercent Decimal  @map("rate_percent") @db.Decimal
+  isActive    Boolean  @default(true) @map("is_active")
+  isDefault   Boolean  @default(false) @map("is_default")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("service_charge_rules")
+}
+
+model Bill {
+  id                     String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId               String       @map("outlet_id") @db.Uuid
+  tableSessionId         String?      @map("table_session_id") @db.Uuid
+  status                 BillStatus   @default(open)
+  subtotal               Decimal      @db.Decimal
+  discountType           DiscountType? @map("discount_type")
+  discountValue          Decimal?     @map("discount_value") @db.Decimal
+  discountAmount         Decimal      @default(0) @map("discount_amount") @db.Decimal
+  serviceChargeRatePercent Decimal    @default(0) @map("service_charge_rate_percent") @db.Decimal
+  serviceChargeAmount    Decimal      @default(0) @map("service_charge_amount") @db.Decimal
+  cgstRatePercent        Decimal      @default(0) @map("cgst_rate_percent") @db.Decimal
+  sgstRatePercent        Decimal      @default(0) @map("sgst_rate_percent") @db.Decimal
+  cgstAmount             Decimal      @default(0) @map("cgst_amount") @db.Decimal
+  sgstAmount             Decimal      @default(0) @map("sgst_amount") @db.Decimal
+  grandTotal             Decimal      @db.Decimal
+  createdByUserId        String?      @map("created_by_user_id") @db.Uuid
+  createdAt              DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  paidAt                 DateTime?    @map("paid_at") @db.Timestamptz(6)
+  voidedAt               DateTime?    @map("voided_at") @db.Timestamptz(6)
+  orders                 Order[]
+  payments               Payment[]
+
+  @@index([outletId, status])
+  @@index([tableSessionId])
+  @@map("bills")
+}
+
+enum PaymentMethod {
+  cash
+  card
+  upi
+  wallet
+  other
+}
+
+model Payment {
+  id               String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId         String        @map("outlet_id") @db.Uuid
+  billId           String        @map("bill_id") @db.Uuid
+  method           PaymentMethod
+  amount           Decimal       @db.Decimal
+  /// Card/UPI transaction reference typed in by the cashier from an external terminal — this
+  /// pass doesn't call a payment gateway (see the plan), so there's nothing to verify it against.
+  reference        String?
+  receivedByUserId String?       @map("received_by_user_id") @db.Uuid
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  bill             Bill          @relation(fields: [billId], references: [id], onDelete: Cascade)
+  refunds          Refund[]
+
+  @@index([outletId, billId])
+  @@map("payments")
+}
+
+model Refund {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId         String   @map("outlet_id") @db.Uuid
+  paymentId        String   @map("payment_id") @db.Uuid
+  amount           Decimal  @db.Decimal
+  reason           String
+  refundedByUserId String?  @map("refunded_by_user_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  payment          Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([outletId, paymentId])
+  @@map("refunds")
+}
+
+enum CashierShiftStatus {
+  open
+  closed
+}
+
+/// One open shift per outlet+user, enforced at the app layer (checked-then-created in the same
+/// transaction) — shifts are opened rarely (once per cashier per day), not scanned concurrently
+/// like a table QR, so this doesn't need Module 01's partial-unique-index race guarantee.
+model CashierShift {
+  id             String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId       String             @map("outlet_id") @db.Uuid
+  openedByUserId String             @map("opened_by_user_id") @db.Uuid
+  openingFloat   Decimal            @default(0) @map("opening_float") @db.Decimal
+  status         CashierShiftStatus @default(open)
+  openedAt       DateTime           @default(now()) @map("opened_at") @db.Timestamptz(6)
+  closedByUserId String?            @map("closed_by_user_id") @db.Uuid
+  closingCash    Decimal?           @map("closing_cash") @db.Decimal
+  expectedCash   Decimal?           @map("expected_cash") @db.Decimal
+  variance       Decimal?           @db.Decimal
+  closedAt       DateTime?          @map("closed_at") @db.Timestamptz(6)
+
+  @@index([outletId, status])
+  @@map("cashier_shifts")
+}
