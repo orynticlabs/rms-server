@@ -55,6 +55,49 @@ export class BillingService {
     );
   }
 
+  /** Was computed client-side in rms-web's /admin/insights (reduce over raw listBills() output)
+   * — moved here per the frontend/backend architecture audit: "sales" and "top items" are
+   * business decisions (what counts as revenue, how items rank), not presentation, so they
+   * belong in the backend. The frontend now only renders this pre-computed result. Revenue is
+   * always paid Bill.grandTotal (post-tax, what the business actually collected), never raw
+   * Order.subtotal — same reasoning the old /admin/insights comment gave. */
+  async getSummary(tenantId: string, outletId: string, days: number) {
+    await this.outletScope.assertOutlet(tenantId, outletId);
+    const cutoff = new Date(Date.now() - days * 86_400_000);
+
+    return this.prisma.withOutlet(tenantId, outletId, async (tx) => {
+      const paidBills = await tx.bill.findMany({
+        where: { outletId, status: 'paid', paidAt: { gte: cutoff } },
+        orderBy: { paidAt: 'desc' },
+        include: BILL_INCLUDE,
+      });
+
+      const totalSales = paidBills.reduce((sum, b) => sum + Number(b.grandTotal), 0);
+      const orderCount = paidBills.reduce((sum, b) => sum + b.orders.length, 0);
+      const itemQty = new Map<string, number>();
+      for (const b of paidBills) {
+        for (const o of b.orders) {
+          for (const i of o.items) {
+            if (i.status === 'voided') continue;
+            itemQty.set(i.productName, (itemQty.get(i.productName) ?? 0) + i.quantity);
+          }
+        }
+      }
+      const topItems = [...itemQty.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([name, qty]) => ({ name, qty }));
+
+      return {
+        totalSales,
+        orderCount,
+        averageOrderValue: orderCount > 0 ? totalSales / orderCount : 0,
+        topItems,
+        recentBills: paidBills.slice(0, 10).map((b) => ({ id: b.id, grandTotal: Number(b.grandTotal), paidAt: b.paidAt, createdAt: b.createdAt })),
+      };
+    });
+  }
+
   async createBill(tenantId: string, outletId: string, createdByUserId: string, input: CreateBillInput) {
     await this.outletScope.assertOutlet(tenantId, outletId);
 

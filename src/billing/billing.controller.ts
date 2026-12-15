@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { CombinedAuthGuard } from '../auth/combined-auth.guard.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import type { SessionUser } from '../auth/session.service.js';
@@ -23,6 +23,13 @@ export class BillingController {
   @Get('outlets/:outletId/bills')
   listBills(@CurrentUser() user: SessionUser, @Param('outletId') outletId: string) {
     return this.billing.listBills(user.tenantId, outletId);
+  }
+
+  /** range: "today" | "7d" | "30d" — days of history to summarize. Defaults to 1 (today). */
+  @Get('outlets/:outletId/reports/summary')
+  getReportSummary(@CurrentUser() user: SessionUser, @Param('outletId') outletId: string, @Query('range') range?: string) {
+    const days = range === '30d' ? 30 : range === '7d' ? 7 : 1;
+    return this.billing.getSummary(user.tenantId, outletId, days);
   }
 
   @Get('outlets/:outletId/bills/:id')

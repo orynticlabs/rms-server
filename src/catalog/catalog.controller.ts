@@ -1,14 +1,19 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+/// <reference types="multer" />
+import { Body, Controller, Delete, Get, Param, Patch, Post, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { CombinedAuthGuard } from '../auth/combined-auth.guard.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import type { SessionUser } from '../auth/session.service.js';
 import { ApiException } from '../common/envelope/api.exception.js';
 import { PermissionsService } from '../floor-plan/permissions.service.js';
+import { CatalogImagesService } from './catalog-images.service.js';
 import { CategoriesService } from './categories.service.js';
 import { ModifierGroupsService } from './modifier-groups.service.js';
 import { ProductsService } from './products.service.js';
 
 const MANAGE = 'catalog:manage';
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 @Controller()
 @UseGuards(CombinedAuthGuard)
@@ -18,6 +23,7 @@ export class CatalogController {
     private readonly products: ProductsService,
     private readonly modifierGroups: ModifierGroupsService,
     private readonly permissions: PermissionsService,
+    private readonly images: CatalogImagesService,
   ) {}
 
   private assertManage(user: SessionUser) {
@@ -60,6 +66,11 @@ export class CatalogController {
   }
 
   // --- Products --------------------------------------------------------------------------------
+
+  @Get('products')
+  listAllProducts(@CurrentUser() user: SessionUser) {
+    return this.products.listAllProducts(user.tenantId);
+  }
 
   @Get('products/:id')
   getProduct(@CurrentUser() user: SessionUser, @Param('id') id: string) {
@@ -109,6 +120,51 @@ export class CatalogController {
   async deleteVariant(@CurrentUser() user: SessionUser, @Param('id') id: string) {
     await this.assertManage(user);
     await this.products.deleteVariant(user.tenantId, id);
+    return undefined;
+  }
+
+  @Post('products/:id/channel-prices')
+  async setChannelPrice(@CurrentUser() user: SessionUser, @Param('id') id: string, @Body() body: { channel?: unknown; price?: unknown }) {
+    await this.assertManage(user);
+    if (typeof body?.channel !== 'string' || typeof body?.price !== 'number') {
+      throw new ApiException(400, 'INVALID_INPUT', 'channel and price are required.');
+    }
+    return this.products.setChannelPrice(user.tenantId, id, body.channel as never, body.price);
+  }
+
+  @Delete('products/:id/channel-prices/:channel')
+  async removeChannelPrice(@CurrentUser() user: SessionUser, @Param('id') id: string, @Param('channel') channel: string) {
+    await this.assertManage(user);
+    await this.products.removeChannelPrice(user.tenantId, id, channel as never);
+    return undefined;
+  }
+
+  @Post('catalog/images')
+  @UseInterceptors(FileInterceptor('file'))
+  async uploadImage(@CurrentUser() user: SessionUser, @UploadedFile() file: Express.Multer.File) {
+    await this.assertManage(user);
+    if (!this.images.isConfigured()) throw new ApiException(503, 'STORAGE_NOT_CONFIGURED', "Photo storage isn't configured.");
+    if (!file) throw new ApiException(400, 'NO_FILE', 'No file was uploaded.');
+    if (!ALLOWED_IMAGE_TYPES.has(file.mimetype)) throw new ApiException(400, 'INVALID_TYPE', 'Please upload a JPG, PNG or WEBP image.');
+    if (file.size > MAX_IMAGE_BYTES) throw new ApiException(400, 'TOO_LARGE', 'Image must be 5MB or smaller.');
+    try {
+      return await this.images.uploadImage(user.tenantId, file.buffer, file.originalname);
+    } catch (err) {
+      throw new ApiException(502, 'UPLOAD_FAILED', "Couldn't upload that photo. Please try again.");
+    }
+  }
+
+  @Delete('catalog/images')
+  async deleteImage(@CurrentUser() user: SessionUser, @Body() body: { fileId?: unknown; url?: unknown }) {
+    await this.assertManage(user);
+    if (!this.images.isConfigured()) return undefined;
+    if (typeof body?.fileId === 'string') {
+      await this.images.deleteImageById(user.tenantId, body.fileId);
+    } else if (typeof body?.url === 'string') {
+      await this.images.deleteImageByUrl(user.tenantId, body.url);
+    } else {
+      throw new ApiException(400, 'NO_REFERENCE', 'No image reference given.');
+    }
     return undefined;
   }
 

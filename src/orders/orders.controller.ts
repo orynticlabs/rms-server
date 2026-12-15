@@ -21,6 +21,11 @@ export class OrdersController {
     return this.orders.listOrders(user.tenantId, outletId, status, tableSessionId);
   }
 
+  @Get('outlets/:outletId/customers')
+  listCustomers(@CurrentUser() user: SessionUser, @Param('outletId') outletId: string) {
+    return this.orders.listCustomers(user.tenantId, outletId);
+  }
+
   @Get('outlets/:outletId/orders/:id')
   getOrder(@CurrentUser() user: SessionUser, @Param('outletId') outletId: string, @Param('id') id: string) {
     return this.orders.getOrder(user.tenantId, outletId, id);

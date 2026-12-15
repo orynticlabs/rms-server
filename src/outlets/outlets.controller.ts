@@ -5,7 +5,22 @@ import type { SessionUser } from '../auth/session.service.js';
 import { ApiException } from '../common/envelope/api.exception.js';
 import { OutletsService } from './outlets.service.js';
 
-const STRING_FIELDS = ['name', 'address', 'phone', 'timezone', 'currency', 'gstin', 'fssaiNumber', 'businessHours'] as const;
+const STRING_FIELDS = [
+  'name',
+  'address',
+  'phone',
+  'timezone',
+  'currency',
+  'gstin',
+  'fssaiNumber',
+  'businessHours',
+  'legalBusinessName',
+  'businessEmail',
+  'website',
+  'pan',
+  'businessType',
+  'businessLogoUrl',
+] as const;
 
 function pickOutletFields(body: Record<string, unknown>) {
   const fields: Record<string, string> = {};
@@ -59,5 +74,18 @@ export class OutletsController {
   @Post('outlets/:id/reactivate')
   reactivateOutlet(@CurrentUser() user: SessionUser, @Param('id') id: string) {
     return this.outlets.reactivateOutlet(user.tenantId, id, user.id);
+  }
+
+  @Post('outlets/:id/theme')
+  selectTheme(@CurrentUser() user: SessionUser, @Param('id') id: string, @Body() body: { themeId?: unknown }) {
+    if (typeof body?.themeId !== 'string') throw new ApiException(400, 'INVALID_INPUT', 'themeId is required.');
+    return this.outlets.selectTheme(user.tenantId, id, body.themeId);
+  }
+
+  @Post('outlets/:id/storefront')
+  provisionStorefront(@CurrentUser() user: SessionUser, @Param('id') id: string, @Body() body: { slug?: unknown; themeId?: unknown }) {
+    if (typeof body?.slug !== 'string') throw new ApiException(400, 'INVALID_INPUT', 'slug is required.');
+    if (body.themeId !== undefined && typeof body.themeId !== 'string') throw new ApiException(400, 'INVALID_INPUT', 'themeId must be a string.');
+    return this.outlets.provisionStorefront(user.tenantId, id, user.id, { slug: body.slug, themeId: body.themeId });
   }
 }

@@ -37,6 +37,24 @@ CREATE TYPE "PaymentMethod" AS ENUM ('cash', 'card', 'upi', 'wallet', 'other');
 -- CreateEnum
 CREATE TYPE "CashierShiftStatus" AS ENUM ('open', 'closed');
 
+-- CreateEnum
+CREATE TYPE "ReservationStatus" AS ENUM ('new', 'confirmed', 'seated', 'declined', 'cancelled', 'no_show');
+
+-- CreateEnum
+CREATE TYPE "ReservationSource" AS ENUM ('website', 'staff');
+
+-- CreateEnum
+CREATE TYPE "StockMovementReason" AS ENUM ('order', 'cancellation', 'manual');
+
+-- CreateEnum
+CREATE TYPE "FoodType" AS ENUM ('veg', 'non_veg', 'egg', 'vegan');
+
+-- CreateEnum
+CREATE TYPE "SpiceLevel" AS ENUM ('none', 'mild', 'medium', 'hot');
+
+-- CreateEnum
+CREATE TYPE "ProductChannel" AS ENUM ('dine_in', 'takeaway', 'delivery', 'pos', 'online');
+
 -- CreateTable
 CREATE TABLE "floors" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -145,6 +163,11 @@ CREATE TABLE "table_transfers" (
 CREATE TABLE "categories" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
     "name" TEXT NOT NULL,
+    "description" TEXT NOT NULL DEFAULT '',
+    "image_url" TEXT,
+    "category_type" TEXT,
+    "parent_id" UUID,
+    "availability_windows" JSONB,
     "sort_order" INTEGER NOT NULL DEFAULT 0,
     "is_active" BOOLEAN NOT NULL DEFAULT true,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -161,9 +184,21 @@ CREATE TABLE "products" (
     "images" TEXT[] DEFAULT ARRAY[]::TEXT[],
     "highlight_ingredients" TEXT[] DEFAULT ARRAY[]::TEXT[],
     "tags" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    "dietary_tags" TEXT[] DEFAULT ARRAY[]::TEXT[],
     "is_veg" BOOLEAN NOT NULL DEFAULT true,
+    "food_type" "FoodType" NOT NULL DEFAULT 'veg',
     "is_available" BOOLEAN NOT NULL DEFAULT true,
     "base_price" DECIMAL NOT NULL DEFAULT 0,
+    "sku" TEXT,
+    "item_type" TEXT,
+    "cost_price" DECIMAL,
+    "discount_price" DECIMAL,
+    "tax_rule_id" UUID,
+    "kitchen_notes" TEXT,
+    "calories" INTEGER,
+    "allergens" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    "spice_level" "SpiceLevel",
+    "channels" TEXT[] DEFAULT ARRAY['dine_in', 'takeaway', 'delivery', 'pos', 'online']::TEXT[],
     "prep_time_minutes" INTEGER,
     "sort_order" INTEGER NOT NULL DEFAULT 0,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -216,6 +251,18 @@ CREATE TABLE "product_modifier_groups" (
     "sort_order" INTEGER NOT NULL DEFAULT 0,
 
     CONSTRAINT "product_modifier_groups_pkey" PRIMARY KEY ("product_id","group_id")
+);
+
+-- CreateTable
+CREATE TABLE "product_channel_prices" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "product_id" UUID NOT NULL,
+    "channel" "ProductChannel" NOT NULL,
+    "price" DECIMAL NOT NULL,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "product_channel_prices_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -417,6 +464,74 @@ CREATE TABLE "cashier_shifts" (
     CONSTRAINT "cashier_shifts_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "reservations" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "outlet_id" UUID NOT NULL,
+    "customer_name" TEXT NOT NULL,
+    "customer_phone" TEXT NOT NULL,
+    "party_size" INTEGER NOT NULL,
+    "reserved_for" TIMESTAMPTZ(6) NOT NULL,
+    "notes" TEXT NOT NULL DEFAULT '',
+    "status" "ReservationStatus" NOT NULL DEFAULT 'new',
+    "source" "ReservationSource" NOT NULL DEFAULT 'staff',
+    "table_id" UUID,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "reservations_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ingredient_categories" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "outlet_id" UUID NOT NULL,
+    "name" TEXT NOT NULL,
+    "sort_order" INTEGER NOT NULL DEFAULT 0,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "ingredient_categories_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ingredients" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "outlet_id" UUID NOT NULL,
+    "category_id" UUID,
+    "name" TEXT NOT NULL,
+    "unit" TEXT NOT NULL DEFAULT 'pcs',
+    "stock_quantity" DECIMAL NOT NULL DEFAULT 0,
+    "min_stock_quantity" DECIMAL NOT NULL DEFAULT 0,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "ingredients_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "product_ingredients" (
+    "outlet_id" UUID NOT NULL,
+    "product_id" UUID NOT NULL,
+    "ingredient_id" UUID NOT NULL,
+    "quantity" DECIMAL NOT NULL DEFAULT 0,
+
+    CONSTRAINT "product_ingredients_pkey" PRIMARY KEY ("product_id", "ingredient_id")
+);
+
+-- CreateTable
+CREATE TABLE "stock_movements" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "outlet_id" UUID NOT NULL,
+    "ingredient_id" UUID NOT NULL,
+    "order_id" UUID,
+    "quantity" DECIMAL NOT NULL,
+    "reason" "StockMovementReason" NOT NULL DEFAULT 'order',
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "stock_movements_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE INDEX "floors_outlet_id_idx" ON "floors"("outlet_id");
 
@@ -458,6 +573,9 @@ CREATE INDEX "products_category_id_idx" ON "products"("category_id");
 
 -- CreateIndex
 CREATE INDEX "product_variants_product_id_idx" ON "product_variants"("product_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "product_channel_prices_product_id_channel_key" ON "product_channel_prices"("product_id", "channel");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "modifier_groups_name_key" ON "modifier_groups"("name");
@@ -507,6 +625,27 @@ CREATE INDEX "refunds_outlet_id_payment_id_idx" ON "refunds"("outlet_id", "payme
 -- CreateIndex
 CREATE INDEX "cashier_shifts_outlet_id_status_idx" ON "cashier_shifts"("outlet_id", "status");
 
+-- CreateIndex
+CREATE INDEX "reservations_outlet_id_reserved_for_idx" ON "reservations"("outlet_id", "reserved_for");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ingredient_categories_outlet_id_name_key" ON "ingredient_categories"("outlet_id", "name");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ingredients_outlet_id_name_key" ON "ingredients"("outlet_id", "name");
+
+-- CreateIndex
+CREATE INDEX "ingredients_outlet_id_idx" ON "ingredients"("outlet_id");
+
+-- CreateIndex
+CREATE INDEX "product_ingredients_outlet_id_idx" ON "product_ingredients"("outlet_id");
+
+-- CreateIndex
+CREATE INDEX "stock_movements_outlet_id_ingredient_id_idx" ON "stock_movements"("outlet_id", "ingredient_id");
+
+-- CreateIndex
+CREATE INDEX "stock_movements_order_id_idx" ON "stock_movements"("order_id");
+
 -- AddForeignKey
 ALTER TABLE "dining_areas" ADD CONSTRAINT "dining_areas_floor_id_fkey" FOREIGN KEY ("floor_id") REFERENCES "floors"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
@@ -532,7 +671,13 @@ ALTER TABLE "table_transfers" ADD CONSTRAINT "table_transfers_from_table_id_fkey
 ALTER TABLE "table_transfers" ADD CONSTRAINT "table_transfers_to_table_id_fkey" FOREIGN KEY ("to_table_id") REFERENCES "dining_tables"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
+ALTER TABLE "categories" ADD CONSTRAINT "categories_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "categories"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
 ALTER TABLE "products" ADD CONSTRAINT "products_category_id_fkey" FOREIGN KEY ("category_id") REFERENCES "categories"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "products" ADD CONSTRAINT "products_tax_rule_id_fkey" FOREIGN KEY ("tax_rule_id") REFERENCES "tax_rules"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "product_variants" ADD CONSTRAINT "product_variants_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -547,10 +692,16 @@ ALTER TABLE "product_modifier_groups" ADD CONSTRAINT "product_modifier_groups_pr
 ALTER TABLE "product_modifier_groups" ADD CONSTRAINT "product_modifier_groups_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "modifier_groups"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
+ALTER TABLE "product_channel_prices" ADD CONSTRAINT "product_channel_prices_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
 ALTER TABLE "orders" ADD CONSTRAINT "orders_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "bills"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "order_items" ADD CONSTRAINT "order_items_order_id_fkey" FOREIGN KEY ("order_id") REFERENCES "orders"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "order_items" ADD CONSTRAINT "order_items_product_id_fkey" FOREIGN KEY ("product_id") REFERENCES "products"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "order_item_modifiers" ADD CONSTRAINT "order_item_modifiers_order_item_id_fkey" FOREIGN KEY ("order_item_id") REFERENCES "order_items"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -581,4 +732,19 @@ ALTER TABLE "payments" ADD CONSTRAINT "payments_bill_id_fkey" FOREIGN KEY ("bill
 
 -- AddForeignKey
 ALTER TABLE "refunds" ADD CONSTRAINT "refunds_payment_id_fkey" FOREIGN KEY ("payment_id") REFERENCES "payments"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "reservations" ADD CONSTRAINT "reservations_table_id_fkey" FOREIGN KEY ("table_id") REFERENCES "dining_tables"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ingredients" ADD CONSTRAINT "ingredients_category_id_fkey" FOREIGN KEY ("category_id") REFERENCES "ingredient_categories"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "product_ingredients" ADD CONSTRAINT "product_ingredients_ingredient_id_fkey" FOREIGN KEY ("ingredient_id") REFERENCES "ingredients"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "stock_movements" ADD CONSTRAINT "stock_movements_ingredient_id_fkey" FOREIGN KEY ("ingredient_id") REFERENCES "ingredients"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "stock_movements" ADD CONSTRAINT "stock_movements_order_id_fkey" FOREIGN KEY ("order_id") REFERENCES "orders"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 

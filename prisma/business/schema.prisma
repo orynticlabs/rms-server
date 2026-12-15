@@ -89,6 +89,7 @@ model DiningTable {
   sessionLinks      TableSessionTable[]
   transfersFrom     TableTransfer[]         @relation("TransferFrom")
   transfersTo       TableTransfer[]         @relation("TransferTo")
+  reservations      Reservation[]
 
   @@unique([outletId, label])
   @@index([outletId])
@@ -167,13 +168,42 @@ model TableTransfer {
   @@map("table_transfers")
 }
 
+enum FoodType {
+  veg
+  non_veg
+  egg
+  vegan
+}
+
+enum SpiceLevel {
+  none
+  mild
+  medium
+  hot
+}
+
+enum ProductChannel {
+  dine_in
+  takeaway
+  delivery
+  pos
+  online
+}
+
 model Category {
-  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  name      String
-  sortOrder Int       @default(0) @map("sort_order")
-  isActive  Boolean   @default(true) @map("is_active")
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  products  Product[]
+  id                  String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                String
+  description         String     @default("")
+  imageUrl            String?    @map("image_url")
+  categoryType        String?    @map("category_type")
+  parentId            String?    @map("parent_id") @db.Uuid
+  availabilityWindows Json?      @map("availability_windows")
+  sortOrder           Int        @default(0) @map("sort_order")
+  isActive            Boolean    @default(true) @map("is_active")
+  createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  products            Product[]
+  parent              Category?  @relation("CategoryToCategory", fields: [parentId], references: [id], onDelete: SetNull)
+  children            Category[] @relation("CategoryToCategory")
 
   @@unique([name])
   @@map("categories")
@@ -187,17 +217,32 @@ model Product {
   images              String[]                @default([])
   highlightIngredients String[]               @default([]) @map("highlight_ingredients")
   tags                String[]                @default([])
+  dietaryTags         String[]                @default([]) @map("dietary_tags")
   isVeg               Boolean                 @default(true) @map("is_veg")
+  foodType            FoodType                @default(veg) @map("food_type")
   isAvailable         Boolean                 @default(true) @map("is_available")
   basePrice           Decimal                 @default(0) @map("base_price") @db.Decimal
+  sku                 String?
+  itemType            String?                 @map("item_type")
+  costPrice           Decimal?                @map("cost_price") @db.Decimal
+  discountPrice       Decimal?                @map("discount_price") @db.Decimal
+  taxRuleId           String?                 @map("tax_rule_id") @db.Uuid
+  kitchenNotes        String?                 @map("kitchen_notes")
+  calories            Int?
+  allergens           String[]                @default([])
+  spiceLevel          SpiceLevel?             @map("spice_level")
+  channels            String[]                @default(["dine_in","takeaway","delivery","pos","online"])
   prepTimeMinutes     Int?                    @map("prep_time_minutes")
   sortOrder           Int                     @default(0) @map("sort_order")
   createdAt           DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime                @default(now()) @map("updated_at") @db.Timestamptz(6)
   category            Category?               @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  taxRule             TaxRule?                @relation(fields: [taxRuleId], references: [id], onDelete: SetNull)
   variants            ProductVariant[]
   modifierGroups      ProductModifierGroup[]
   stationAssignments  ProductStation[]
+  channelPrices       ProductChannelPrice[]
+  orderItems          OrderItem[]
 
   @@index([categoryId])
   @@map("products")
@@ -263,6 +308,19 @@ model ProductModifierGroup {
   @@map("product_modifier_groups")
 }
 
+model ProductChannelPrice {
+  id        String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  productId String         @map("product_id") @db.Uuid
+  channel   ProductChannel
+  price     Decimal        @db.Decimal
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime       @default(now()) @map("updated_at") @db.Timestamptz(6)
+  product   Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, channel])
+  @@map("product_channel_prices")
+}
+
 enum OrderType {
   dine_in
   takeaway
@@ -305,6 +363,7 @@ model Order {
   items          OrderItem[]
   statusHistory  OrderStatusHistory[]
   kitchenTickets KitchenTicket[]
+  stockMovements StockMovement[]
 
   @@index([outletId, status])
   @@index([tableSessionId])
@@ -329,6 +388,7 @@ model OrderItem {
   voidedAt      DateTime?          @map("voided_at") @db.Timestamptz(6)
   createdAt     DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
   order         Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product       Product?           @relation(fields: [productId], references: [id], onDelete: SetNull)
   modifiers     OrderItemModifier[]
   ticketLinks   KitchenTicketItem[]
 
@@ -447,6 +507,7 @@ model TaxRule {
   isActive       Boolean  @default(true) @map("is_active")
   isDefault      Boolean  @default(false) @map("is_default")
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  products       Product[]
 
   @@map("tax_rules")
 }
@@ -553,4 +614,122 @@ model CashierShift {
 
   @@index([outletId, status])
   @@map("cashier_shifts")
+}
+
+enum ReservationStatus {
+  new
+  confirmed
+  seated
+  declined
+  cancelled
+  no_show
+}
+
+enum ReservationSource {
+  website
+  staff
+}
+
+/// Ported from the old schema's `reservations` table (restaurant_cafe_management_os) — same
+/// fields, same status/source vocabulary, so nothing about the admin screen's meaning changes,
+/// just which backend owns it. `tableId` is a soft assignment (which table to seat them at once
+/// they arrive) — it does NOT open a TableSession; staff still do that explicitly at check-in,
+/// same as the old frontend. onDelete: SetNull so deleting a table never takes a reservation
+/// record down with it.
+model Reservation {
+  id            String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId      String             @map("outlet_id") @db.Uuid
+  customerName  String             @map("customer_name")
+  customerPhone String             @map("customer_phone")
+  partySize     Int                @map("party_size")
+  reservedFor   DateTime           @map("reserved_for") @db.Timestamptz(6)
+  notes         String             @default("")
+  status        ReservationStatus  @default(new)
+  source        ReservationSource  @default(staff)
+  tableId       String?            @map("table_id") @db.Uuid
+  createdAt     DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime           @default(now()) @map("updated_at") @db.Timestamptz(6)
+  table         DiningTable?       @relation(fields: [tableId], references: [id], onDelete: SetNull)
+
+  @@index([outletId, reservedFor])
+  @@map("reservations")
+}
+
+enum StockMovementReason {
+  order
+  cancellation
+  manual
+}
+
+/// Ported from the old schema's `ingredient_categories` (flat — Dairy, Vegetables, Spices,
+/// Packaging). Outlet-scoped, unlike Product/Category which are tenant-wide — physical stock
+/// genuinely belongs to one location, same reasoning as Floor-plan/Orders/Billing.
+model IngredientCategory {
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId    String       @map("outlet_id") @db.Uuid
+  name        String
+  sortOrder   Int          @default(0) @map("sort_order")
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime     @default(now()) @map("updated_at") @db.Timestamptz(6)
+  ingredients Ingredient[]
+
+  @@unique([outletId, name])
+  @@map("ingredient_categories")
+}
+
+/// Ported from the old schema's `ingredients` table — same free-text `unit` (kg/g/l/ml/pcs/...)
+/// rather than an enum, same stock_quantity/min_stock_quantity shape.
+model Ingredient {
+  id                String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId          String               @map("outlet_id") @db.Uuid
+  categoryId        String?              @map("category_id") @db.Uuid
+  name              String
+  unit              String               @default("pcs")
+  stockQuantity     Decimal              @default(0) @map("stock_quantity") @db.Decimal
+  minStockQuantity  Decimal              @default(0) @map("min_stock_quantity") @db.Decimal
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime             @default(now()) @map("updated_at") @db.Timestamptz(6)
+  category          IngredientCategory?  @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  recipes           ProductIngredient[]
+  movements         StockMovement[]
+
+  @@unique([outletId, name])
+  @@index([outletId])
+  @@map("ingredients")
+}
+
+/// Recipe/BOM — ported from the old schema's `menu_item_ingredients`, linking to Catalog's
+/// tenant-wide `Product` from an outlet's own recipe (an outlet decides what a product uses
+/// there, even though the product listing itself is shared tenant-wide). `outletId` denormalized
+/// here too, same reasoning the old schema's own comment gives: RLS can't follow a foreign key
+/// to check a column on another table.
+model ProductIngredient {
+  outletId     String     @map("outlet_id") @db.Uuid
+  productId    String     @map("product_id") @db.Uuid
+  ingredientId String     @map("ingredient_id") @db.Uuid
+  quantity     Decimal    @default(0) @db.Decimal
+  ingredient   Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+
+  @@id([productId, ingredientId])
+  @@index([outletId])
+  @@map("product_ingredients")
+}
+
+/// Ledger ported from the old schema's `stock_movements` — one row per order's worth of stock
+/// taken (negative) or restored (positive, on cancellation or a manual restock), so a cancelled
+/// order restores exactly what it deducted even if the recipe or stock has since changed.
+model StockMovement {
+  id           String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outletId     String               @map("outlet_id") @db.Uuid
+  ingredientId String               @map("ingredient_id") @db.Uuid
+  orderId      String?              @map("order_id") @db.Uuid
+  quantity     Decimal              @db.Decimal
+  reason       StockMovementReason  @default(order)
+  createdAt    DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  ingredient   Ingredient           @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+  order        Order?               @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([outletId, ingredientId])
+  @@index([orderId])
+  @@map("stock_movements")
 }
