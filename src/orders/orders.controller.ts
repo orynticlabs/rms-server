@@ -3,7 +3,7 @@ import { CombinedAuthGuard } from '../auth/combined-auth.guard.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import type { SessionUser } from '../auth/session.service.js';
 import { ApiException } from '../common/envelope/api.exception.js';
-import type { OrderStatus } from '../../generated/prisma-business/index.js';
+import type { OrderStatus } from '../../generated/prisma/index.js';
 import { OrdersService } from './orders.service.js';
 
 @Controller()

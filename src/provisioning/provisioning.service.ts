@@ -2,7 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { ApiException } from '../common/envelope/api.exception.js';
 import { OutletsService } from '../outlets/outlets.service.js';
 import { AuthPrismaService } from '../prisma/auth-prisma.service.js';
-import { TenantDatabaseService } from './tenant-database.service.js';
 
 export interface ProvisionTenantInput {
   businessName: string;
@@ -15,7 +14,6 @@ export interface ProvisionTenantResult {
   tenantId: string;
   outletId: string;
   userId: string;
-  businessDatabaseName: string;
 }
 
 export interface UpdateEntitlementsInput {
@@ -41,7 +39,6 @@ export class ProvisioningService {
   constructor(
     private readonly prisma: AuthPrismaService,
     private readonly outlets: OutletsService,
-    private readonly tenantDatabase: TenantDatabaseService,
   ) {}
 
   async provisionTenant(input: ProvisionTenantInput): Promise<ProvisionTenantResult> {
@@ -55,24 +52,15 @@ export class ProvisioningService {
       });
       // outlets has RLS — must read inside a tenant-scoped transaction, or it silently returns
       // nothing (bit us on the first pass: a plain findFirst() here always came back empty).
-      const [outlet, tenant] = await Promise.all([
-        this.prisma.withTenant(existing.tenantId, (tx) => tx.outlet.findFirst({ where: { tenantId: existing.tenantId } })),
-        this.prisma.tenant.findUniqueOrThrow({ where: { id: existing.tenantId } }),
-      ]);
-      return {
-        tenantId: existing.tenantId,
-        outletId: outlet?.id ?? '',
-        userId: existing.id,
-        businessDatabaseName: tenant.businessDatabaseName ?? '',
-      };
+      const outlet = await this.prisma.withTenant(existing.tenantId, (tx) =>
+        tx.outlet.findFirst({ where: { tenantId: existing.tenantId } }),
+      );
+      return { tenantId: existing.tenantId, outletId: outlet?.id ?? '', userId: existing.id };
     }
 
-    // Provisioned BEFORE the auth-side transaction below — if this fails, nothing else has been
-    // created yet, so there's nothing to roll back. Database-per-tenant, see PrismaService.
-    const businessDatabaseName = await this.tenantDatabase.provisionTenantDatabase();
-
+    // Single shared database: a new restaurant is just new rows (tenant_id + RLS), never a new database.
     const tenant = await this.prisma.tenant.create({
-      data: { businessName: input.businessName, slug: `tenant-${Date.now()}`, businessDatabaseName },
+      data: { businessName: input.businessName, slug: `tenant-${Date.now()}` },
     });
     const { outlet, user } = await this.prisma.withTenant(tenant.id, async (tx) => {
       const outlet = await tx.outlet.create({
@@ -95,7 +83,7 @@ export class ProvisioningService {
       return { outlet, user };
     });
 
-    return { tenantId: tenant.id, outletId: outlet.id, userId: user.id, businessDatabaseName };
+    return { tenantId: tenant.id, outletId: outlet.id, userId: user.id };
   }
 
   /**

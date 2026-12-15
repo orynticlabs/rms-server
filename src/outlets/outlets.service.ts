@@ -1,13 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import { ApiException } from '../common/envelope/api.exception.js';
-import type { Prisma } from '../../generated/prisma-auth/index.js';
+import type { Prisma } from '../../generated/prisma/index.js';
 import { OutletScopeService } from '../floor-plan/outlet-scope.service.js';
 import { PermissionsService } from '../floor-plan/permissions.service.js';
+import { isImageKitConfigured, uploadSingleImage } from '../media/imagekit.js';
 import { AuthPrismaService } from '../prisma/auth-prisma.service.js';
 
 export interface OutletFields {
   name?: string;
   address?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
   phone?: string;
   timezone?: string;
   currency?: string;
@@ -90,6 +94,9 @@ export class OutletsService {
         data: {
           ...(input.name !== undefined ? { name: input.name.trim() } : {}),
           ...(input.address !== undefined ? { address: input.address } : {}),
+          ...(input.city !== undefined ? { city: input.city } : {}),
+          ...(input.state !== undefined ? { state: input.state } : {}),
+          ...(input.pincode !== undefined ? { pincode: input.pincode } : {}),
           ...(input.phone !== undefined ? { phone: input.phone } : {}),
           ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
           ...(input.currency !== undefined ? { currency: input.currency } : {}),
@@ -108,16 +115,42 @@ export class OutletsService {
     );
   }
 
-  /** Ported from the old schema's "Website Themes" screen (POST /api/themes/select) — theme
-   * CONTENT is a pure frontend asset library (orycms's local `themes/` package, never stored
-   * here), this just records which one an outlet picked. No permission gate — selecting a theme
-   * is a routine operational action, not admin config, same tier as everyday order/status
-   * updates elsewhere in this codebase. */
+  async getTenant(tenantId: string) {
+    const t = await this.prisma.tenant.findUniqueOrThrow({ where: { id: tenantId } });
+    return { id: t.id, businessName: t.businessName, displayId: t.displayId };
+  }
+
+  async updateTenant(tenantId: string, actorUserId: string, businessName: string) {
+    await this.permissions.assertAnyOutletPermission(actorUserId, tenantId, MANAGE);
+    const t = await this.prisma.tenant.update({ where: { id: tenantId }, data: { businessName, updatedAt: new Date() } });
+    return { id: t.id, businessName: t.businessName, displayId: t.displayId };
+  }
+
+  /** Picks the outlet's website theme. Locked once the public URL has been generated
+   * (storefrontStatus "ready" + a slug): after that the theme is permanent — enforced here, so a
+   * stale tab or a direct API call can't change it. */
   async selectTheme(tenantId: string, outletId: string, themeId: string) {
-    await this.outletScope.assertOutlet(tenantId, outletId);
+    const outlet = await this.outletScope.assertOutlet(tenantId, outletId);
     if (!themeId.trim()) throw new ApiException(400, 'INVALID_INPUT', 'themeId is required.');
+    if (outlet.storefrontStatus === 'ready' && outlet.storefrontSlug && outlet.themeId !== themeId.trim()) {
+      throw new ApiException(409, 'THEME_LOCKED', "Your website's public URL has already been generated, so the theme is locked and can't be changed.");
+    }
     return this.prisma.withTenant(tenantId, (tx) =>
       tx.outlet.update({ where: { id: outletId }, data: { themeId: themeId.trim(), updatedAt: new Date() } }),
+    );
+  }
+
+  /** Business logo (single slot per outlet, overwritten on re-upload). `null` removes it. */
+  async setLogo(tenantId: string, outletId: string, actorUserId: string, buffer: Buffer | null) {
+    await this.outletScope.assertOutlet(tenantId, outletId);
+    await this.permissions.assertOutletPermission(actorUserId, tenantId, outletId, MANAGE);
+    let url: string | null = null;
+    if (buffer) {
+      if (!isImageKitConfigured()) throw new ApiException(503, 'STORAGE_NOT_CONFIGURED', "Photo storage isn't configured.");
+      url = await uploadSingleImage('logos', outletId, buffer, 'w-800,h-800,c-at_max');
+    }
+    return this.prisma.withTenant(tenantId, (tx) =>
+      tx.outlet.update({ where: { id: outletId }, data: { businessLogoUrl: url, updatedAt: new Date() } }),
     );
   }
 
@@ -128,8 +161,13 @@ export class OutletsService {
    * route this would feed doesn't exist in this backend yet — see the schema's own comment on
    * why that's a deliberately separate, not-yet-built piece. */
   async provisionStorefront(tenantId: string, outletId: string, actorUserId: string, input: { slug: string; themeId?: string }) {
-    await this.outletScope.assertOutlet(tenantId, outletId);
+    const outlet = await this.outletScope.assertOutlet(tenantId, outletId);
     await this.permissions.assertOutletPermission(actorUserId, tenantId, outletId, MANAGE);
+    const themeId = input.themeId?.trim() || outlet.themeId;
+    if (!themeId) throw new ApiException(409, 'NO_THEME', 'Pick a theme in Website Themes first.');
+    if (outlet.storefrontStatus === 'ready' && outlet.themeId && themeId !== outlet.themeId) {
+      throw new ApiException(409, 'THEME_LOCKED', "Your website's public URL has already been generated, so the theme is locked and can't be changed.");
+    }
     const slug = input.slug.trim().toLowerCase();
     if (!SLUG_RE.test(slug)) {
       throw new ApiException(400, 'INVALID_SLUG', 'Slug must be lowercase letters, numbers, and hyphens, 1-40 characters.');
@@ -150,7 +188,7 @@ export class OutletsService {
           data: {
             storefrontSlug: slug,
             storefrontStatus: 'ready',
-            ...(input.themeId !== undefined ? { themeId: input.themeId } : {}),
+            themeId,
             updatedAt: new Date(),
           },
         });

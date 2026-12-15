@@ -10,7 +10,7 @@
 // Run with: node --env-file=.env scripts/create-admin-user.mjs <email> <password> ["Business Name"] ["Owner Name"]
 
 import bcrypt from 'bcryptjs';
-import { PrismaClient } from '../generated/prisma-auth/index.js';
+import { PrismaClient } from '../generated/prisma/index.js';
 
 const [email, password, businessName, ownerName] = process.argv.slice(2);
 if (!email || !password) {
@@ -20,9 +20,9 @@ if (!email || !password) {
   process.exit(1);
 }
 
-const connectionString = process.env.AUTH_RUNTIME_DATABASE_URL;
+const connectionString = process.env.RUNTIME_DATABASE_URL;
 if (!connectionString) {
-  console.error('AUTH_RUNTIME_DATABASE_URL is not set.');
+  console.error('RUNTIME_DATABASE_URL is not set.');
   process.exit(1);
 }
 

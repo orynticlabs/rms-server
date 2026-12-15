@@ -11,7 +11,7 @@
 // Requires the backend (npm run start:dev) already running on PORT (default 3010).
 
 import jwt from 'jsonwebtoken';
-import { PrismaClient } from '../generated/prisma-auth/index.js';
+import { PrismaClient } from '../generated/prisma/index.js';
 
 const BASE_URL = `http://localhost:${process.env.PORT ?? 3010}`;
 const email = process.argv[2];

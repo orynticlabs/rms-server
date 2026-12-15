@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { Prisma } from '../../generated/prisma-business/index.js';
+import type { Prisma } from '../../generated/prisma/index.js';
 import { ApiException } from '../common/envelope/api.exception.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { OutletScopeService } from '../floor-plan/outlet-scope.service.js';

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ApiException } from '../common/envelope/api.exception.js';
-import type { OrderStatus, OrderType } from '../../generated/prisma-business/index.js';
+import type { OrderStatus, OrderType } from '../../generated/prisma/index.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { OutletScopeService } from '../floor-plan/outlet-scope.service.js';
 import { PermissionsService } from '../floor-plan/permissions.service.js';
@@ -48,13 +48,15 @@ export class OrdersService {
 
   async listOrders(tenantId: string, outletId: string, status?: OrderStatus, tableSessionId?: string) {
     await this.outletScope.assertOutlet(tenantId, outletId);
-    return this.prisma.withOutlet(tenantId, outletId, (tx) =>
-      tx.order.findMany({
+    return this.prisma.withOutlet(tenantId, outletId, async (tx) => {
+      const orders = await tx.order.findMany({
         where: { outletId, ...(status ? { status } : {}), ...(tableSessionId ? { tableSessionId } : {}) },
         orderBy: { createdAt: 'desc' },
         include: ORDER_INCLUDE,
-      }),
-    );
+      });
+      const labels = await this.tickets.tableLabelsForSessions(tx, orders.map((o) => o.tableSessionId));
+      return orders.map((o) => ({ ...o, tableLabel: o.tableSessionId ? (labels.get(o.tableSessionId) ?? null) : null }));
+    });
   }
 
   /** Was computed client-side in rms-web's /admin/guests (grouping raw listOrders() output and
@@ -262,6 +264,7 @@ export class OrdersService {
       // Cancelling an order means the kitchen never actually used what was deducted for it —
       // give it back, same transaction, so stock stays real-time either direction.
       if (status === 'cancelled') await this.inventory.restockForOrder(tx, outletId, orderId);
+      else await this.tickets.syncTicketsFromOrder(tx, orderId, status);
       return updated;
     });
   }

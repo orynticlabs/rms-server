@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ApiException } from '../common/envelope/api.exception.js';
-import type { PaymentMethod } from '../../generated/prisma-business/index.js';
+import type { PaymentMethod } from '../../generated/prisma/index.js';
 import { OutletScopeService } from '../floor-plan/outlet-scope.service.js';
 import { TableSessionsService } from '../floor-plan/table-sessions.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ApiException } from '../common/envelope/api.exception.js';
-import type { Prisma, TableBillState, TableSessionSource } from '../../generated/prisma-business/index.js';
+import type { Prisma, TableBillState, TableSessionSource } from '../../generated/prisma/index.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { OutletScopeService } from './outlet-scope.service.js';
 import { PermissionsService } from './permissions.service.js';

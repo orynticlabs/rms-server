@@ -17,6 +17,11 @@ import { RateLimitModule } from './rate-limit/rate-limit.module.js';
 import { RedisModule } from './redis/redis.module.js';
 import { ReservationsModule } from './reservations/reservations.module.js';
 import { StaffModule } from './staff/staff.module.js';
+import { OverviewModule } from './overview/overview.module.js';
+import { AccountModule } from './account/account.module.js';
+import { SettingsModule } from './settings/settings.module.js';
+import { AiModule } from './ai/ai.module.js';
+import { StorefrontModule } from './storefront/storefront.module.js';
 
 @Module({
   imports: [
@@ -37,6 +42,11 @@ import { StaffModule } from './staff/staff.module.js';
     ReservationsModule,
     InventoryModule,
     StaffModule,
+    OverviewModule,
+    AccountModule,
+    SettingsModule,
+    AiModule,
+    StorefrontModule,
   ],
   controllers: [AppController],
 })

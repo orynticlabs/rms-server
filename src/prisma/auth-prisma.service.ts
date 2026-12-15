@@ -1,20 +1,19 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { Prisma, PrismaClient } from '../../generated/prisma-auth/index.js';
+import { Prisma, PrismaClient } from '../../generated/prisma/index.js';
 
 /**
- * Runtime Prisma client for the AUTH database (Tenant/Outlet/User/Role/Permission/
- * RolePermission/UserOutletRole/Session/RefreshToken/Device/Plan/FeatureEntitlement/RateLimit/
- * Subscription) — a dedicated Neon project ("restaurant-cafe-auth"), separate from the local
- * `restaurant_cafe_business` database every other model lives in (see PrismaService). Always
- * connects as `restro_app` (AUTH_RUNTIME_DATABASE_URL, NOBYPASSRLS), never the DDL/superuser
- * connection Prisma Migrate uses. Mirrors PrismaService#withTenant exactly — RLS on `outlets`/
- * `subscriptions` here checks `app.tenant_id` the same way.
+ * The ONE Prisma client for the whole RMS: database `postgres`, schema
+ * `restaurant_cafe_management_os` (RUNTIME_DATABASE_URL, role `restro_app`, NOBYPASSRLS — never
+ * the owner/DDL connection Prisma Migrate uses). Identity tables (tenants/users/sessions/...)
+ * and business tables (menu/orders/floor/billing/...) all live here; tenant isolation is
+ * row-level (tenant_id + RLS), not physical. Kept under this class name because many services
+ * inject it for identity lookups; PrismaService wraps it for tenant/outlet-scoped work.
  */
 @Injectable()
 export class AuthPrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   constructor() {
-    const url = process.env.AUTH_RUNTIME_DATABASE_URL;
-    if (!url) throw new Error('AUTH_RUNTIME_DATABASE_URL is not configured.');
+    const url = process.env.RUNTIME_DATABASE_URL;
+    if (!url) throw new Error('RUNTIME_DATABASE_URL is not configured.');
     super({ datasources: { db: { url } } });
   }
 
@@ -26,11 +25,8 @@ export class AuthPrismaService extends PrismaClient implements OnModuleInit, OnM
     await this.$disconnect();
   }
 
-  /** Same contract as PrismaService#withTenant, against the auth database. */
-  async withTenant<T>(
-    tenantId: string,
-    fn: (tx: Prisma.TransactionClient) => Promise<T>,
-  ): Promise<T> {
+  /** Runs `fn` in a transaction with `app.tenant_id` set, so RLS scopes every query to it. */
+  async withTenant<T>(tenantId: string, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     return this.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
       return fn(tx);

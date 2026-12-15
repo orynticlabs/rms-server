@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpCode, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { AuthPrismaService } from '../prisma/auth-prisma.service.js';
 import { CredentialsService } from './credentials.service.js';
 import { SESSION_COOKIE, SessionService } from './session.service.js';
 
@@ -14,6 +15,7 @@ export class AuthController {
   constructor(
     private readonly credentials: CredentialsService,
     private readonly sessions: SessionService,
+    private readonly prisma: AuthPrismaService,
   ) {}
 
   @Post('login')
@@ -47,10 +49,38 @@ export class AuthController {
     return undefined;
   }
 
+  /** The single session source for the admin UI: who is signed in, their profile, and their
+   * real RBAC roles + permission keys (union across all outlets they're assigned to). */
   @Get('me')
   async me(@Req() req: Request) {
     const token = req.cookies?.[SESSION_COOKIE] as string | undefined;
-    const user = await this.sessions.getSessionUser(token);
-    return { user };
+    const sessionUser = await this.sessions.getSessionUser(token);
+    if (!sessionUser) return { user: null, roles: [], permissions: [] };
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: sessionUser.id },
+      include: {
+        tenant: { select: { businessName: true } },
+        outletRoles: { include: { role: { include: { permissions: { include: { permission: true } } } } } },
+      },
+    });
+    const roles = [...new Set(user.outletRoles.map((r) => r.role.name))];
+    const permissions = [...new Set(user.outletRoles.flatMap((r) => r.role.permissions.map((p) => p.permission.key)))];
+    return {
+      user: {
+        id: user.id,
+        tenantId: user.tenantId,
+        businessName: user.tenant.businessName,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        jobTitle: user.jobTitle,
+        bio: user.bio,
+        avatarUrl: user.avatarUrl,
+        country: user.country,
+        displayId: user.displayId,
+      },
+      roles,
+      permissions,
+    };
   }
 }

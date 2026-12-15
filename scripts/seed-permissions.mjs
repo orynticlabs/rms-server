@@ -11,11 +11,11 @@
 // table that already enforces isolation — see the RLS migration's own comment), so this script
 // (and the runtime check) query them directly, no withTenant/withOutlet needed.
 
-import { PrismaClient } from '../generated/prisma-auth/index.js';
+import { PrismaClient } from '../generated/prisma/index.js';
 
-const connectionString = process.env.AUTH_RUNTIME_DATABASE_URL;
+const connectionString = process.env.RUNTIME_DATABASE_URL;
 if (!connectionString) {
-  console.error('AUTH_RUNTIME_DATABASE_URL is not set.');
+  console.error('RUNTIME_DATABASE_URL is not set.');
   process.exit(1);
 }
 

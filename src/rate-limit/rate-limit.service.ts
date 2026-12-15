@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { Prisma } from '../../generated/prisma-auth/index.js';
+import { Prisma } from '../../generated/prisma/index.js';
 import { AuthPrismaService } from '../prisma/auth-prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 

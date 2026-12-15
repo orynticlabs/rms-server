@@ -3,7 +3,7 @@ import { CombinedAuthGuard } from '../auth/combined-auth.guard.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import type { SessionUser } from '../auth/session.service.js';
 import { ApiException } from '../common/envelope/api.exception.js';
-import type { KitchenTicketStatus } from '../../generated/prisma-business/index.js';
+import type { KitchenTicketStatus } from '../../generated/prisma/index.js';
 import { PermissionsService } from '../floor-plan/permissions.service.js';
 import { StationsService } from './stations.service.js';
 import { TicketsService } from './tickets.service.js';
@@ -91,6 +91,6 @@ export class KitchenController {
     @Body() body: { status?: unknown },
   ) {
     if (typeof body?.status !== 'string') throw new ApiException(400, 'INVALID_INPUT', 'status is required.');
-    return this.tickets.updateTicketStatus(user.tenantId, outletId, id, body.status as KitchenTicketStatus);
+    return this.tickets.updateTicketStatus(user.tenantId, outletId, id, body.status as KitchenTicketStatus, user.id);
   }
 }

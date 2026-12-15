@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createHash, randomBytes } from 'node:crypto';
-import { DeviceKind } from '../../generated/prisma-auth/index.js';
+import { DeviceKind } from '../../generated/prisma/index.js';
 import { AuthPrismaService } from '../prisma/auth-prisma.service.js';
 import type { SessionUser } from './session.service.js';
 

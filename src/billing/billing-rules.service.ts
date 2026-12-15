@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ApiException } from '../common/envelope/api.exception.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type { Prisma } from '../../generated/prisma-business/index.js';
+import type { Prisma } from '../../generated/prisma/index.js';
 
 export interface TaxRuleInput {
   name: string;

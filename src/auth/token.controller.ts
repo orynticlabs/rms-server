@@ -1,6 +1,6 @@
 import { Body, Controller, HttpCode, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
-import { DeviceKind } from '../../generated/prisma-auth/index.js';
+import { DeviceKind } from '../../generated/prisma/index.js';
 import { ApiException } from '../common/envelope/api.exception.js';
 import { CredentialsService } from './credentials.service.js';
 import { ACCESS_TOKEN_TTL_S, TokenService } from './token.service.js';

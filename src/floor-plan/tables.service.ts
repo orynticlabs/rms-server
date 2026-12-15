@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { ApiException } from '../common/envelope/api.exception.js';
-import type { TableShape } from '../../generated/prisma-business/index.js';
+import type { TableShape } from '../../generated/prisma/index.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { OutletScopeService } from './outlet-scope.service.js';
 

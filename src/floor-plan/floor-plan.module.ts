@@ -13,6 +13,6 @@ import { TablesService } from './tables.service.js';
   imports: [AuthModule],
   controllers: [FloorsController, TablesController, TableSessionsController],
   providers: [OutletScopeService, PermissionsService, FloorsService, TablesService, TableSessionsService],
-  exports: [OutletScopeService, PermissionsService, TableSessionsService],
+  exports: [OutletScopeService, PermissionsService, TableSessionsService, TablesService],
 })
 export class FloorPlanModule {}
