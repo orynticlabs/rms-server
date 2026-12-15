@@ -6,6 +6,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 
 const TICKET_INCLUDE = {
   station: true,
+  order: true,
   items: { include: { orderItem: { include: { modifiers: true } } } },
 };
 
@@ -21,6 +22,24 @@ export class TicketsService {
     private readonly prisma: PrismaService,
     private readonly outletScope: OutletScopeService,
   ) {}
+
+  /**
+   * `Order.tableSessionId` is a plain column with no declared Prisma relation to `TableSession`
+   * (and `TableSession` has no back-relation to `Order` either) — so a ticket's table label can't
+   * be pulled in via `include`. One batched lookup per listTickets/updateTicketStatus call instead
+   * of including it per-ticket — still a single extra query, not N+1.
+   */
+  private async attachTableLabels<T extends { order: { tableSessionId: string | null } }>(tx: Prisma.TransactionClient, tickets: T[]) {
+    const sessionIds = [...new Set(tickets.map((t) => t.order.tableSessionId).filter((id): id is string => !!id))];
+    if (sessionIds.length === 0) return tickets.map((t) => ({ ...t, tableLabel: null as string | null }));
+
+    const links = await tx.tableSessionTable.findMany({
+      where: { sessionId: { in: sessionIds }, isPrimary: true },
+      include: { table: true },
+    });
+    const labelBySession = new Map(links.map((l) => [l.sessionId, l.table.label]));
+    return tickets.map((t) => ({ ...t, tableLabel: t.order.tableSessionId ? (labelBySession.get(t.order.tableSessionId) ?? null) : null }));
+  }
 
   async generateTicketsForOrder(
     tx: Prisma.TransactionClient,
@@ -53,13 +72,14 @@ export class TicketsService {
 
   async listTickets(tenantId: string, outletId: string, status?: KitchenTicketStatus, stationId?: string) {
     await this.outletScope.assertOutlet(tenantId, outletId);
-    return this.prisma.withOutlet(tenantId, outletId, (tx) =>
-      tx.kitchenTicket.findMany({
+    return this.prisma.withOutlet(tenantId, outletId, async (tx) => {
+      const tickets = await tx.kitchenTicket.findMany({
         where: { outletId, ...(status ? { status } : {}), ...(stationId ? { stationId } : {}) },
         orderBy: { createdAt: 'asc' },
         include: TICKET_INCLUDE,
-      }),
-    );
+      });
+      return this.attachTableLabels(tx, tickets);
+    });
   }
 
   async updateTicketStatus(tenantId: string, outletId: string, ticketId: string, status: KitchenTicketStatus) {
@@ -67,11 +87,13 @@ export class TicketsService {
     return this.prisma.withOutlet(tenantId, outletId, async (tx) => {
       const ticket = await tx.kitchenTicket.findFirst({ where: { id: ticketId, outletId } });
       if (!ticket) throw new ApiException(404, 'TICKET_NOT_FOUND', 'Kitchen ticket not found.');
-      return tx.kitchenTicket.update({
+      const updated = await tx.kitchenTicket.update({
         where: { id: ticketId },
         data: { status, ...(status === 'ready' ? { readyAt: new Date() } : {}) },
         include: TICKET_INCLUDE,
       });
+      const [withLabel] = await this.attachTableLabels(tx, [updated]);
+      return withLabel;
     });
   }
 }

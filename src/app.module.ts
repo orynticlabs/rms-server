@@ -6,6 +6,7 @@ import { CacheModule } from './cache/cache.module.js';
 import { CatalogModule } from './catalog/catalog.module.js';
 import { FloorPlanModule } from './floor-plan/floor-plan.module.js';
 import { FrontstoreModule } from './frontstore/frontstore.module.js';
+import { InventoryModule } from './inventory/inventory.module.js';
 import { KitchenModule } from './kitchen/kitchen.module.js';
 import { OrdersModule } from './orders/orders.module.js';
 import { OutletsModule } from './outlets/outlets.module.js';
@@ -14,6 +15,8 @@ import { PrismaModule } from './prisma/prisma.module.js';
 import { ProvisioningModule } from './provisioning/provisioning.module.js';
 import { RateLimitModule } from './rate-limit/rate-limit.module.js';
 import { RedisModule } from './redis/redis.module.js';
+import { ReservationsModule } from './reservations/reservations.module.js';
+import { StaffModule } from './staff/staff.module.js';
 
 @Module({
   imports: [
@@ -31,6 +34,9 @@ import { RedisModule } from './redis/redis.module.js';
     BillingModule,
     PaymentsModule,
     FrontstoreModule,
+    ReservationsModule,
+    InventoryModule,
+    StaffModule,
   ],
   controllers: [AppController],
 })

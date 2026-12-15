@@ -14,9 +14,16 @@ export interface OutletFields {
   gstin?: string;
   fssaiNumber?: string;
   businessHours?: string;
+  legalBusinessName?: string;
+  businessEmail?: string;
+  website?: string;
+  pan?: string;
+  businessType?: string;
+  businessLogoUrl?: string;
 }
 
 const MANAGE = 'outlets:manage';
+const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 
 /**
  * Outlets (multi-location) structure — see the plan's market comparison. Listing is open to
@@ -89,10 +96,69 @@ export class OutletsService {
           ...(input.gstin !== undefined ? { gstin: input.gstin } : {}),
           ...(input.fssaiNumber !== undefined ? { fssaiNumber: input.fssaiNumber } : {}),
           ...(input.businessHours !== undefined ? { businessHours: input.businessHours } : {}),
+          ...(input.legalBusinessName !== undefined ? { legalBusinessName: input.legalBusinessName } : {}),
+          ...(input.businessEmail !== undefined ? { businessEmail: input.businessEmail } : {}),
+          ...(input.website !== undefined ? { website: input.website } : {}),
+          ...(input.pan !== undefined ? { pan: input.pan } : {}),
+          ...(input.businessType !== undefined ? { businessType: input.businessType } : {}),
+          ...(input.businessLogoUrl !== undefined ? { businessLogoUrl: input.businessLogoUrl } : {}),
           updatedAt: new Date(),
         },
       }),
     );
+  }
+
+  /** Ported from the old schema's "Website Themes" screen (POST /api/themes/select) — theme
+   * CONTENT is a pure frontend asset library (orycms's local `themes/` package, never stored
+   * here), this just records which one an outlet picked. No permission gate — selecting a theme
+   * is a routine operational action, not admin config, same tier as everyday order/status
+   * updates elsewhere in this codebase. */
+  async selectTheme(tenantId: string, outletId: string, themeId: string) {
+    await this.outletScope.assertOutlet(tenantId, outletId);
+    if (!themeId.trim()) throw new ApiException(400, 'INVALID_INPUT', 'themeId is required.');
+    return this.prisma.withTenant(tenantId, (tx) =>
+      tx.outlet.update({ where: { id: outletId }, data: { themeId: themeId.trim(), updatedAt: new Date() } }),
+    );
+  }
+
+  /** Ported from the old schema's storefront_sites table / "My Website" screen
+   * (app/api/site/provision/route.ts) — now per-outlet instead of one flat row per tenant. Marks
+   * `ready` immediately: there's no actual site-generation step here (unlike the old schema's
+   * async provisioning, which could end in `error`), since the PUBLIC /site/<slug> rendering
+   * route this would feed doesn't exist in this backend yet — see the schema's own comment on
+   * why that's a deliberately separate, not-yet-built piece. */
+  async provisionStorefront(tenantId: string, outletId: string, actorUserId: string, input: { slug: string; themeId?: string }) {
+    await this.outletScope.assertOutlet(tenantId, outletId);
+    await this.permissions.assertOutletPermission(actorUserId, tenantId, outletId, MANAGE);
+    const slug = input.slug.trim().toLowerCase();
+    if (!SLUG_RE.test(slug)) {
+      throw new ApiException(400, 'INVALID_SLUG', 'Slug must be lowercase letters, numbers, and hyphens, 1-40 characters.');
+    }
+
+    return this.prisma.withTenant(tenantId, async (tx) => {
+      // This pre-check runs through withTenant (RLS-scoped to this tenant's own rows), so it can
+      // never see another tenant's outlet already holding this slug — but Outlet.storefrontSlug
+      // is a GLOBAL unique constraint (schema.prisma), not tenant-scoped. A same-tenant collision
+      // is caught here; a cross-tenant one instead hits that DB constraint below and must be
+      // caught there too, or it surfaces as an opaque 500 instead of this same 409.
+      const taken = await tx.outlet.findFirst({ where: { storefrontSlug: slug, id: { not: outletId } } });
+      if (taken) throw new ApiException(409, 'SLUG_TAKEN', 'This website address is already in use.');
+
+      try {
+        return await tx.outlet.update({
+          where: { id: outletId },
+          data: {
+            storefrontSlug: slug,
+            storefrontStatus: 'ready',
+            ...(input.themeId !== undefined ? { themeId: input.themeId } : {}),
+            updatedAt: new Date(),
+          },
+        });
+      } catch (err) {
+        if (isUniqueViolation(err)) throw new ApiException(409, 'SLUG_TAKEN', 'This website address is already in use.');
+        throw err;
+      }
+    });
   }
 
   async setDefaultOutlet(tenantId: string, outletId: string, actorUserId: string) {
@@ -140,4 +206,8 @@ export class OutletsService {
     if (!ownerRole) return;
     await tx.userOutletRole.create({ data: { userId, outletId, roleId: ownerRole.id } });
   }
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'code' in err && (err as { code?: string }).code === 'P2002';
 }

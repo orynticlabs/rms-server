@@ -5,6 +5,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { OutletScopeService } from '../floor-plan/outlet-scope.service.js';
 import { PermissionsService } from '../floor-plan/permissions.service.js';
 import { TableSessionsService } from '../floor-plan/table-sessions.service.js';
+import { InventoryService } from '../inventory/inventory.service.js';
 import { TicketsService } from '../kitchen/tickets.service.js';
 
 export interface CreateOrderItemInput {
@@ -42,6 +43,7 @@ export class OrdersService {
     private readonly permissions: PermissionsService,
     private readonly tableSessions: TableSessionsService,
     private readonly tickets: TicketsService,
+    private readonly inventory: InventoryService,
   ) {}
 
   async listOrders(tenantId: string, outletId: string, status?: OrderStatus, tableSessionId?: string) {
@@ -53,6 +55,52 @@ export class OrdersService {
         include: ORDER_INCLUDE,
       }),
     );
+  }
+
+  /** Was computed client-side in rms-web's /admin/guests (grouping raw listOrders() output and
+   * deciding segments in the browser) — moved here per the frontend/backend architecture audit:
+   * segmentation thresholds (regulars = 3+ orders, new = first order within 14 days, lapsed = no
+   * order in 30+ days) are real business rules, not presentation. The frontend now only renders
+   * this pre-computed list. There's no dedicated Customer model (same as the old schema's own
+   * analytics.ts) — a customer is still just whichever phone/name appears on past orders. */
+  async listCustomers(tenantId: string, outletId: string) {
+    await this.outletScope.assertOutlet(tenantId, outletId);
+    const orders = await this.prisma.withOutlet(tenantId, outletId, (tx) =>
+      tx.order.findMany({
+        where: { outletId, status: { not: 'cancelled' }, customerPhone: { not: null } },
+        orderBy: { createdAt: 'asc' },
+        select: { customerPhone: true, customerName: true, subtotal: true, createdAt: true },
+      }),
+    );
+
+    const byPhone = new Map<
+      string,
+      { phone: string; name: string; orders: number; totalSpent: number; firstOrder: Date; lastOrder: Date }
+    >();
+    for (const o of orders) {
+      const phone = o.customerPhone!;
+      const existing = byPhone.get(phone);
+      if (existing) {
+        existing.orders += 1;
+        existing.totalSpent += Number(o.subtotal);
+        existing.lastOrder = o.createdAt;
+        if (o.customerName) existing.name = o.customerName;
+      } else {
+        byPhone.set(phone, { phone, name: o.customerName ?? '', orders: 1, totalSpent: Number(o.subtotal), firstOrder: o.createdAt, lastOrder: o.createdAt });
+      }
+    }
+
+    const now = Date.now();
+    const DAY = 86_400_000;
+    return [...byPhone.values()]
+      .map((c) => {
+        let segment: 'regulars' | 'new' | 'lapsed' | null = null;
+        if (now - c.lastOrder.getTime() > 30 * DAY) segment = 'lapsed';
+        else if (c.orders >= 3) segment = 'regulars';
+        else if (now - c.firstOrder.getTime() <= 14 * DAY) segment = 'new';
+        return { ...c, segment };
+      })
+      .sort((a, b) => b.lastOrder.getTime() - a.lastOrder.getTime());
   }
 
   async getOrder(tenantId: string, outletId: string, orderId: string) {
@@ -181,6 +229,16 @@ export class OrdersService {
       // neither does. See Module 02 Phase 3 / TicketsService#generateTicketsForOrder.
       await this.tickets.generateTicketsForOrder(tx, tenantId, outletId, order.id, createdItems);
 
+      // Real-time stock: take recipe-linked ingredients out of stock the instant this order is
+      // placed, same transaction, so a failed deduction rolls the whole order back too — ported
+      // from the old frontend's deductStockWith.
+      await this.inventory.deductForOrder(
+        tx,
+        outletId,
+        order.id,
+        resolvedItems.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+      );
+
       return tx.order.findUniqueOrThrow({ where: { id: order.id }, include: ORDER_INCLUDE });
     });
   }
@@ -201,6 +259,9 @@ export class OrdersService {
         data: { status, ...(status === 'cancelled' ? { cancelReason: note } : {}), updatedAt: new Date() },
       });
       await tx.orderStatusHistory.create({ data: { orderId, status, changedByUserId, note } });
+      // Cancelling an order means the kitchen never actually used what was deducted for it —
+      // give it back, same transaction, so stock stays real-time either direction.
+      if (status === 'cancelled') await this.inventory.restockForOrder(tx, outletId, orderId);
       return updated;
     });
   }

@@ -26,7 +26,9 @@ BEGIN
     'orders', 'order_items',
     'kds_stations', 'product_stations', 'kitchen_tickets',
     'bills',
-    'payments', 'refunds', 'cashier_shifts'
+    'payments', 'refunds', 'cashier_shifts',
+    'reservations',
+    'ingredient_categories', 'ingredients', 'product_ingredients', 'stock_movements'
   ]
   LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
@@ -75,4 +77,5 @@ CREATE POLICY reachable_via_ticket ON "kitchen_ticket_items"
 
 -- categories/products/product_variants/modifier_groups/modifiers and tax_rules/service_charge_rules
 -- had TENANT-ONLY RLS before (no outlet_id column at all) — now redundant (physical isolation),
--- intentionally NOT recreated here.
+-- intentionally NOT recreated here. product_channel_prices (added later, no outletId, same
+-- isolation as Product) is intentionally RLS-free for the same reason.

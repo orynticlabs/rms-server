@@ -8,6 +8,10 @@ import type { SessionUser } from './session.service.js';
 export const ACCESS_TOKEN_TTL_S = 15 * 60; // 15 minutes
 const REFRESH_TOKEN_TTL_S = 60 * 60 * 24 * 60; // 60 days — longer than the web cookie since a
 // desktop POS shouldn't force a re-login every 30 days like the web admin does.
+const REFRESH_IDLE_TIMEOUT_S = 30 * 60; // 30 minutes — inactivity lifetime, matching the web
+// cookie session. Measured off `createdAt` rather than a separate lastUsedAt column: this chain
+// rotates (revoke old, issue new) on every successful refresh, so the current token's `createdAt`
+// already is the last-activity timestamp.
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -79,6 +83,13 @@ export class TokenService {
       include: { user: true },
     });
     if (!existing) return null;
+
+    if (Date.now() - existing.createdAt.getTime() > REFRESH_IDLE_TIMEOUT_S * 1000) {
+      await this.prisma.refreshToken
+        .update({ where: { id: existing.id }, data: { revokedAt: new Date() } })
+        .catch(() => {});
+      return null;
+    }
 
     await this.prisma.refreshToken.update({
       where: { id: existing.id },

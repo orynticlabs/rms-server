@@ -17,7 +17,8 @@ export interface SessionUser {
 }
 
 export const SESSION_COOKIE = 'restro_session';
-export const SESSION_MAX_AGE_S = 60 * 60 * 24 * 30; // 30 days
+export const SESSION_MAX_AGE_S = 60 * 60 * 24 * 30; // 30 days — absolute lifetime
+export const SESSION_IDLE_TIMEOUT_S = 30 * 60; // 30 minutes — inactivity lifetime
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -57,6 +58,13 @@ export class SessionService {
         include: { user: true },
       });
       if (!session) return null;
+
+      if (Date.now() - session.lastSeenAt.getTime() > SESSION_IDLE_TIMEOUT_S * 1000) {
+        await this.prisma.session
+          .update({ where: { id: session.id }, data: { revokedAt: new Date() } })
+          .catch(() => {});
+        return null;
+      }
 
       if (Date.now() - session.lastSeenAt.getTime() > 10 * 60 * 1000) {
         void this.prisma.session

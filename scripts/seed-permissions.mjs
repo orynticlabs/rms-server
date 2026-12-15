@@ -50,6 +50,9 @@ export const PERMISSION_KEYS = [
   // default, and deactivating/reactivating are all gated: adding/closing a whole outlet is a
   // real admin action, not an everyday one, same tier as billing:manage/catalog:manage.
   'outlets:manage',
+  // Staff management — inviting someone, changing their role, or removing them is a real admin
+  // action, same tier as outlets:manage/catalog:manage.
+  'staff:manage',
 ];
 
 async function main() {
